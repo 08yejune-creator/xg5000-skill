@@ -1,16 +1,17 @@
 ---
 name: xg5000
-description: LS XG5000 XGI PLC 프로젝트(.xgwx) 레더를 XG5000 없이 읽고, 수정·생성하고, XG5000으로 컴파일 검증한다. "xg5000", "xgwx", "XGI 레더", "PLC 프로그램 읽어줘/고쳐줘" 같은 요청에 사용한다.
+description: LS XG5000 XGI·XGB(XEC) PLC 프로젝트(.xgwx) 레더를 XG5000 없이 읽고, 수정·생성하고, XG5000으로 컴파일 검증한다. "xg5000", "xgwx", "XGI 레더", "XEC 레더", "PLC 프로그램 읽어줘/고쳐줘" 같은 요청에 사용한다.
 ---
 
 # XG5000 프로젝트 읽기·수정
 
-XGI 프로젝트에서 검증한 방법이다. XGK, XGB는 확인하지 않았다.
+XGI(XGI-CPUE)와 XGB IEC형(XEC-DR32H + XBE-DR16A) 프로젝트에서 검증한 방법이다. XGK는 확인하지 않았다.
 
 ## 작업 순서
 
 1. **읽기:** `python3 ~/.claude/skills/xg5000/scripts/read_xgwx.py <파일> [--raw 폴더]`. 파일을 바꾸지 않는다.
-2. **수정:** 렁을 `+`(OR), `*`(AND), `!`(NC) 식으로 적은 파이썬 목록에서 `.xgwx`를 만든다: `python3 ~/.claude/skills/xg5000/scripts/write_xgwx.py <프로그램.py> --template <기존.xgwx> -o <출력.xgwx>`. 목록 형식은 `examples/motor_start_stop.py`를 본다. 기존 파일을 템플릿으로 삼아 레더와 변수표만 교체한다. 지원하는 요소는 NO, NC, 코일, TON, 설명문이다.
+2. **수정:** 렁을 `+`(OR), `*`(AND), `!`(NC) 식으로 적은 파이썬 목록에서 `.xgwx`를 만든다: `python3 ~/.claude/skills/xg5000/scripts/write_xgwx.py <프로그램.py> --template <기존.xgwx> -o <출력.xgwx>`. 목록 형식은 `examples/motor_start_stop.py`를 본다. 기존 파일을 템플릿으로 삼아 레더와 변수표만 교체한다. 지원하는 요소는 NO, NC, 코일, TON, 설명문이다. 선택 항목: `INTERNAL_ADDRESSES`(중간 코일에 `%MX0` 같은 주소), `NOTES`(코일·타이머 이름 → 그 렁 바로 위 설명문).
+   - XG5000 V4로 저장한 틀(빈 새 프로젝트 포함)은 꼬리에 `~fileIndex` 레더 사본이 있어 스크립트가 멈춘다. 이때는 `--tail-from <묶음이 빈 .xgwx>`로 옛 버전 저장본(또는 이 스크립트가 이미 만든 파일)의 꼬리를 쓴다. 아래 함정 참고.
 3. **검증:** 아래 XG5000 절차로 프로그램 검사와 시뮬레이터 쓰기까지 돌린다. 파일이 열리는 것만으로는 성공이 아니다.
 4. **납품:** XG5000이 다시 저장한 파일을 최종본으로 쓴다. 원본을 덮어쓰기 전에 백업이 있는지 확인한다.
 
@@ -78,6 +79,9 @@ TON 본체:
 
 ## 함정
 
+- **틀 꼬리에 `~fileIndex` 사본이 있으면 쓰지 않는다.** XG5000 V4는 저장 시 꼬리(`ff fe ff 00` + u32 길이 + `XG 03 04` 압축 묶음 + 보안 블록)에 `/~fileIndex/<프로그램ID>.idx`로 레더 사본을 넣고, 열 때 XML보다 이걸 먼저 읽는다. 틀에 빈 사본이 있으면 새 레더·변수가 안 보인다. 묶음만 비우면 보안 블록 서명이 안 맞아 "열 수 없습니다 (0)"가 뜬다. 묶음이 빈(길이 0x16, `XG 05 06`) 정상 파일의 꼬리를 서명째 통째로 붙인다(`write_xgwx.py --tail-from`). 다른 프로젝트·다른 CPU 파일의 꼬리여도 열린다(XEC 틀 + XGI 저장본 꼬리로 확인). 스크립트는 꼬리에 `fileIndex`가 보이면 멈춘다.
+- **빈 틀의 `<Symbols Count="0">`에는 압축 속성이 없다.** 변수를 넣을 때 `Compressed="1" dt:dt="bin.base64" xmlns:dt="urn:schemas-microsoft-com:datatypes"`를 붙이지 않으면 "열 수 없습니다 (0)"가 뜬다. `write_xgwx.py`가 자동으로 붙인다.
+- **사용자가 XG5000에서 직접 고친 값을 재빌드로 덮지 않는다.** 납품 파일을 새 빌드로 바꾸기 전에 그 파일을 `read_xgwx.py`로 읽어 타이머 설정값·렁이 원본 목록과 같은지 먼저 비교한다.
 - **수평선은 수직 분기점에서 반드시 끊는다.** 이어서 쓰면 XG5000이 `오류 L0000: 입력 또는 출력이 잘못 되었습니다`를 낸다. 실제로 겪은 오류다.
 - 왼쪽 전원선(k=0)의 병렬에는 왼쪽 수직선을 넣지 않는다.
 - FB 입력은 직렬 접점만 쓴다. 병렬이 필요하면 중간 코일을 만든다. PT 상수가 FB 왼쪽 아래 칸을 차지한다.
@@ -87,7 +91,7 @@ TON 본체:
 
 ## XG5000으로 검증
 
-XG5000은 **관리자 권한으로 실행된다.** 아래 경로는 `C:\XG5000`에 설치한 경우다. 일반 권한의 클릭, 키 입력, `PostMessage`는 전부 막힌다. `agent-desktop`을 관리자 권한으로 돌리려면 사용자 동의(UAC)가 필요하다.
+XG5000은 **관리자 권한으로 실행된다.** 아래 경로는 `C:\XG5000`에 설치한 경우다. 일반 권한의 클릭, 키 입력, `PostMessage`는 전부 막힌다. `agent-desktop`을 관리자 권한으로 돌리려면 사용자 동의(UAC)가 필요하다. 동의는 한 번이면 된다(WSL): `scripts/xg-admin.sh start`가 숨은 관리자 PowerShell을 띄우고, `run [초]`가 stdin의 PowerShell 스크립트를 그 권한으로 실행해 출력을 돌려준다. `stop`으로 끝낸다. 메뉴는 `--headed mouse-click --xy 'x,y'`(PowerShell에선 따옴표 필수)로 누른다. 의미 기반 메뉴 클릭은 BCG 메뉴에서 동작하지 않는다. 클릭 전에 XG5000이 맨 앞인지 화면 캡처로 확인한다(제목줄 오른쪽 끝은 최소화 버튼).
 
 1. 원본이 아닌 테스트 폴더의 복사본으로 연다: `Start-Process C:\XG5000\XG5000.exe -ArgumentList <경로>`
 2. 프로젝트 트리의 `NewProgram`을 더블클릭해 레더를 연다.

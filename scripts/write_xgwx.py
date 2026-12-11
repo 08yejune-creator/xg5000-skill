@@ -4,10 +4,15 @@
 CPU, 모듈 구성, 프로젝트 설정은 템플릿 파일의 것을 그대로 쓰고 레더와 로컬 변수표만 교체한다.
 템플릿과 입력은 수정하지 않으며, 이미 있는 출력 파일은 덮어쓰지 않는다.
 
-사용법: python3 write_xgwx.py <프로그램.py> --template <템플릿.xgwx> -o <출력.xgwx> [--raw 추출폴더]
+사용법: python3 write_xgwx.py <프로그램.py> --template <템플릿.xgwx> -o <출력.xgwx>
+                             [--tail-from <묶음이 빈 .xgwx>] [--raw 추출폴더]
 
 프로그램 파일에는 PROGRAM, INPUT_ADDRESSES, OUTPUT_ADDRESSES가 있어야 한다.
+선택: INTERNAL_ADDRESSES(중간 코일 주소, 예: %MX0), NOTES(코일·타이머 이름 → 렁 위 설명문).
 형식은 examples/motor_start_stop.py를 본다.
+
+XG5000 V4로 저장한 틀은 꼬리에 ~fileIndex 레더 사본이 있어 그대로 쓰면 새 레더가 안 보인다.
+그런 틀이면 --tail-from에 묶음이 빈 다른 .xgwx(옛 버전으로 저장된 파일)를 주어 꼬리를 통째로 가져온다.
 """
 import argparse
 import base64
@@ -218,6 +223,7 @@ def encode_grid_rows(grid, first_row, row_count, extra_elements, height_of_row):
 
 
 def build_program_data(ladder_program):
+    notes = getattr(ladder_program, "NOTES", {})
     networks = []
     row = 0
 
@@ -231,6 +237,12 @@ def build_program_data(ladder_program):
         networks.append((row, [data]))
         row += 1
         for rung in rungs:
+            note = notes.get(rung[1])
+            if note:
+                element = (b"\xff" + u32(0x3F) + position(row, 1) + u16(0) + u32(0x20) + text(note) + u32(13) + u32(13))
+                data, _ = encode_row(row, [(2, element)], True, NORMAL_ROW_HEIGHT, (row << 10) | COIL_COLUMN)
+                networks.append((row, [data]))
+                row += 1
             tree = parse_expression(rung[2])
             width, height = tree_size(tree)
             grid = RungGrid()
@@ -289,7 +301,8 @@ def timer_symbol(name):
 
 
 def build_symbols(ladder_program):
-    addresses = {**ladder_program.INPUT_ADDRESSES, **ladder_program.OUTPUT_ADDRESSES}
+    addresses = {**ladder_program.INPUT_ADDRESSES, **ladder_program.OUTPUT_ADDRESSES,
+                 **getattr(ladder_program, "INTERNAL_ADDRESSES", {})}
     records = {name: bool_symbol(name, address) for name, address in addresses.items()}
     for _, rungs in ladder_program.PROGRAM:
         for rung in rungs:
@@ -313,14 +326,21 @@ def replace_field(xml, opening_pattern, data, count=None):
     opening = xml[match.start():tag_end]
     if count is not None:
         opening = re.sub(r'Count="\d+"', f'Count="{count}"', opening)
+    # 빈 새 프로젝트의 <Symbols Count="0">에는 압축 속성이 없다. 붙이지 않으면 "열 수 없습니다 (0)"가 뜬다.
+    if "Compressed=" not in opening:
+        opening = opening[:-1] + ' Compressed="1" dt:dt="bin.base64" xmlns:dt="urn:schemas-microsoft-com:datatypes">'
     closing = xml.index("</", tag_end)
     return xml[:match.start()] + opening + compress_field(data) + xml[closing:]
 
 
-def build_container(xml_text, template):
+def file_tail(data):
+    gzip_start = data.find(b"\x1f\x8b")
+    length = struct.unpack("<I", data[gzip_start - 4:gzip_start])[0]
+    return data[gzip_start + length:]
+
+
+def build_container(xml_text, template, tail):
     gzip_start = template.find(b"\x1f\x8b")
-    old_length = struct.unpack("<I", template[gzip_start - 4:gzip_start])[0]
-    tail = template[gzip_start + old_length:]
     compressor = zlib.compressobj(9, zlib.DEFLATED, 31)
     packed = compressor.compress(xml_text.encode("utf-8")) + compressor.flush()
     packed += b"\x00" * (-len(packed) % 4)
@@ -343,6 +363,7 @@ def main():
     options.add_argument("program", help="레더 목록을 적은 파이썬 파일")
     options.add_argument("--template", required=True, help="틀로 쓸 기존 .xgwx 파일")
     options.add_argument("-o", "--output", required=True, help="만들 .xgwx 파일")
+    options.add_argument("--tail-from", help="꼬리(묶음+서명)를 가져올, 묶음이 빈 .xgwx 파일")
     options.add_argument("--raw", help="ProgramData와 Symbols 원본을 저장할 폴더")
     args = options.parse_args()
     if os.path.exists(args.output):
@@ -356,7 +377,14 @@ def main():
     xml = replace_field(xml, r"<ProgramData\b", program_data)
     local_var = xml.index("<LocalVar")
     xml = xml[:local_var] + replace_field(xml[local_var:], r"<Symbols\b", symbols, symbol_count)
-    output = build_container(xml, template)
+    # 꼬리 = ff fe ff 00 + u32 길이 + 압축 묶음 + 보안 블록(서명). V4는 묶음에 ~fileIndex 레더 사본을 넣고
+    # XML보다 먼저 읽는다. 묶음만 비우면 서명이 안 맞아 못 연다. 그래서 묶음이 빈 파일의 꼬리를 서명째 쓴다.
+    tail = file_tail(open(args.tail_from, "rb").read()) if args.tail_from else file_tail(template)
+    if b"fileIndex" in tail:
+        where = args.tail_from or args.template
+        sys.exit(f"{where}의 꼬리에 ~fileIndex 레더 사본이 있다. 그대로 쓰면 XG5000이 새 레더 대신 그 사본을 보여준다. "
+                 "--tail-from에 묶음이 빈 .xgwx(옛 버전 XG5000 저장본)를 준다.")
+    output = build_container(xml, template, tail)
     open(args.output, "wb").write(output)
     if args.raw:
         open(f"{args.raw}/ProgramData.bin", "wb").write(program_data)
